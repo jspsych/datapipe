@@ -38,7 +38,7 @@ import GuidanceLine from "../../components/ui/GuidanceLine";
 import StatusIndicator from "../../components/ui/StatusIndicator";
 import SectionPanel from "../../components/dashboard/SectionPanel";
 import { STORAGE_PROVIDERS } from "../../lib/provider-config";
-import { visibleErrors } from "../../lib/error-panel";
+import { errorHeadline, visibleErrors } from "../../lib/error-panel";
 import { summarizeQueue, queueToneStatus } from "../../lib/upload-queue";
 
 export async function getServerSideProps() {
@@ -198,6 +198,7 @@ function ExperimentPageDashboard({ experiment_id }) {
   // header and a panel below it.
   const showErrorPanel =
     visibleErrorState.count > 0 && queueEntries.length === 0 && !showResolved;
+  const { onlyDelays } = errorHeadline(visibleErrorState);
   // "N sessions in progress" is only a claim the page can back for an
   // experiment that streams (logs.startSession counts admissions). For one
   // that submits once at the end there is no such thing as in progress, and
@@ -280,8 +281,12 @@ function ExperimentPageDashboard({ experiment_id }) {
               )}
               {showErrorPanel && (
                 <StatusIndicator
-                  status="error"
-                  label="Some submissions were rejected"
+                  status={onlyDelays ? "warning" : "error"}
+                  label={
+                    onlyDelays
+                      ? "Some files were delayed"
+                      : "Some submissions were rejected"
+                  }
                 />
               )}
             </HStack>

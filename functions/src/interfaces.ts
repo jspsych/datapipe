@@ -347,6 +347,11 @@ export interface ExperimentData {
     error?: string;
     message?: string;
     detail?: string;
+    // True when DataPipe accepted the file and queued it for retry, so this
+    // entry records a delay rather than a rejection. Absent on real
+    // rejections and on entries written before the field existed; see
+    // isDelayedUpload in lib/error-panel.js for how those are read.
+    queued?: boolean;
     // A Timestamp on entries written after this change; a preformatted en-GB
     // string on the ones already in the array when it landed. Consumers must
     // handle both until the cap has rotated the old entries out.

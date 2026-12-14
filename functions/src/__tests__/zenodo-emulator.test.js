@@ -114,6 +114,7 @@ function createMockZenodoServer() {
   const putContentTypes = new Map();
   const forcedStatus = new Map();
   let fileCap = 100;
+  let listingStatus = null;
 
   function bucketPath(bucketId, key) {
     return `${bucketId}/${key}`;
@@ -194,6 +195,10 @@ function createMockZenodoServer() {
   // GET /api/deposit/depositions/:id/files -- the listing the collision cache
   // rehydrates from. Reports names as `filename`, the legacy shape.
   app.get("/api/deposit/depositions/:id/files", (req, res) => {
+    if (listingStatus) {
+      res.status(listingStatus).send("Gateway Time-out");
+      return;
+    }
     const files = Array.from(filesByKey.entries()).map(([path, file]) => ({
       id: `file-${file.key}`,
       filename: file.key,
@@ -229,7 +234,11 @@ function createMockZenodoServer() {
           setFileCap: (n) => {
             fileCap = n;
           },
+          failListing: (status) => {
+            listingStatus = status;
+          },
           reset: () => {
+            listingStatus = null;
             filesByKey.clear();
             putCountsByKey.clear();
             putContentTypes.clear();
@@ -522,6 +531,47 @@ describe("Z8. cold collision cache rehydrates from the deposition listing", () =
     // hashed under a new salt would never match the old ones).
     expect(expDataAfter.collisionCache.salt).toBe("z8-retained-salt");
     expect(expDataAfter.collisionCache.warmUntil.toMillis()).toBeGreaterThan(Date.now());
+  });
+});
+
+describe("Z9. the listing fails while the collision cache is cold", () => {
+  it("queues the derived Psych-DS files with the raw file, and logs every entry as queued", async () => {
+    const experimentID = `zenodo-e2e-9-${randomUUID()}`;
+    const filename = `z9-${randomUUID()}.json`;
+    await createZenodoExperiment(experimentID, { metadataActive: true });
+
+    // An earlier submission has to succeed first: the metadata step does its
+    // own listing until it has stored a file ref, and would fail before the
+    // collision cache is ever consulted. Then expire the cache.
+    const earlier = await saveData({ experimentID, data: sampleData, filename: `earlier-${filename}` });
+    expect(earlier.status).toBe(201);
+    await db
+      .collection("experiments")
+      .doc(experimentID)
+      .update({ "collisionCache.warmUntil": Timestamp.fromMillis(Date.now() - 1000) });
+    mockZenodo.failListing(504);
+
+    const response = await saveData({ experimentID, data: sampleData, filename });
+    expect(response.status).toBe(202);
+
+    const queued = await db
+      .collection("uploadQueue")
+      .where("experimentID", "==", experimentID)
+      .get();
+    const names = queued.docs.map((d) => d.data().filename);
+    expect(names).toContain(`data/raw/${filename}`);
+    // The retry worker never generates these, so missing here is missing for good.
+    expect(names.some((n) => n.startsWith("data/") && n.endsWith("_data.csv"))).toBe(true);
+
+    // The handler logs the raw file's entry after responding, so poll for it.
+    let errors = [];
+    for (let i = 0; i < 50; i++) {
+      errors = (await db.collection("logs").doc(experimentID).get()).data()?.errors ?? [];
+      if (errors.some((e) => e.error === "UPLOAD_EXCEPTION")) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(errors.map((e) => e.error)).toContain("UPLOAD_EXCEPTION");
+    expect(errors.every((e) => e.queued === true)).toBe(true);
   });
 });
 

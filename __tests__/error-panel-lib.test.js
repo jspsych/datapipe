@@ -1,4 +1,4 @@
-import { relativeErrorTime, visibleErrors } from "../lib/error-panel";
+import { errorHeadline, isDelayedUpload, relativeErrorTime, visibleErrors } from "../lib/error-panel";
 
 // Fixed "now", per the spec: inject it as a parameter rather than mocking
 // Date, so these tests describe boundaries in terms of the actual clock
@@ -156,5 +156,27 @@ describe("visibleErrors — rows, after a clear", () => {
     });
     expect(count).toBe(3);
     expect(rows).toEqual([]);
+  });
+});
+
+describe("isDelayedUpload", () => {
+  it.each([
+    ["flagged as queued, whatever the code", { error: "INVALID_REFRESH_TOKEN", queued: true }, true],
+    ["a queued Psych-DS file (null code)", { error: null }, true],
+    ["UPLOAD_ERROR from before the flag", { error: "UPLOAD_ERROR" }, true],
+    ["UPLOAD_EXCEPTION from before the flag", { error: "UPLOAD_EXCEPTION" }, true],
+    ["a token failure that was not queued", { error: "PROVIDER_NOT_CONNECTED" }, false],
+    ["a validation failure", { error: "INVALID_DATA" }, false],
+    ["an entry with no code at all", {}, false],
+  ])("%s", (_name, entry, expected) => {
+    expect(isDelayedUpload(entry)).toBe(expected);
+  });
+});
+
+describe("errorHeadline — entries that rotated out of the 50-entry cap", () => {
+  it("states minimums instead of assigning unknown entries to a side", () => {
+    expect(errorHeadline({ count: 60, rows: [{ error: "UPLOAD_ERROR" }] }).label).toBe(
+      "At least 1 file could not be stored right away."
+    );
   });
 });
