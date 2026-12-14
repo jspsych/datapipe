@@ -122,6 +122,18 @@ describe('produceMetadata', () => {
     expect(result.mainContent).toBe(csv);
   });
 
+  it('does not reuse the original bytes of a CSV that only parses leniently', async () => {
+    // Unescaped quotes inside an unquoted field, as jsPsych stimulus HTML has.
+    const csv = 'trial_index,stimulus\n0,<div class = "box">hi</div>';
+    const result = await produceMetadata(csv);
+
+    expect(result.mainRows).toEqual([
+      { trial_index: '0', stimulus: '<div class = "box">hi</div>' },
+    ]);
+    // undefined makes buildDerivedFiles re-serialise valid CSV from mainRows.
+    expect(result.mainContent).toBeUndefined();
+  });
+
   it('should extract nested object and array columns with per-row data', async () => {
     const nestedData = JSON.stringify([
       {

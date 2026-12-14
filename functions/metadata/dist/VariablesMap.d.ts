@@ -37,6 +37,24 @@ export declare class VariablesMap {
      */
     private variables;
     /**
+     * Per-variable Set mirroring each variable's `levels` array, used for O(1) dedup while the
+     * serialized `levels` field stays a string[] in insertion order. Keyed by the stored variable
+     * object reference (a getter that returns a copy never poisons this). Rebuilt lazily from the
+     * array the first time a variable is seen (e.g. levels pre-loaded from an existing dataset).
+     *
+     * @private
+     */
+    private levelsSets;
+    /**
+     * Optional opt-in cap on the number of distinct levels stored per variable. `null` (default)
+     * means no cap — the stress suite codifies that there is NO default limit. When set, further
+     * distinct levels past the cap are dropped and a one-time warning is logged per variable.
+     *
+     * @private
+     */
+    private levelsCap;
+    private levelsCapWarned;
+    /**
      *  Creates the VariablesMap by initialising an empty variable map. The jsPsych system
      * variables (trial_type, trial_index, time_elapsed, extension_*) are NOT seeded here — they
      * are registered lazily when their column is actually observed in the data (see
@@ -68,7 +86,17 @@ export declare class VariablesMap {
      */
     generateDefaultVariables(): void;
     /**
+     * Opt-in cap on the number of distinct levels stored per variable. Threaded from generate()'s
+     * options. `null` disables the cap (the default). Not a default limit — the stress suite relies
+     * on no cap being applied unless a caller explicitly asks for one.
+     */
+    setLevelsCap(cap: number | null): void;
+    /**
      * Returns a list of the variables instead of an object according to the Psych-DS format.
+     *
+     * This is a GETTER and must never mutate stored state. Each variable is shallow-copied and its
+     * description is collapsed on a copy, so calling getMetadata()/getList() then generate() again
+     * (the CLI's multi-file flow) can't corrupt the stored per-plugin description maps.
      *
      * @returns {{}[]} - The list of variables represented as objects.
      */

@@ -30,7 +30,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, mkdirSync, cpSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, mkdirSync, cpSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,7 +87,7 @@ function main() {
 
     const builtDist = join(pkgDir, "dist");
     if (!existsSync(builtDist)) throw new Error("build did not produce a dist/ directory");
-    const pkg = JSON.parse(capture("node", ["-p", "JSON.stringify(require('./package.json'))"], pkgDir));
+    const pkg = JSON.parse(readFileSync(join(pkgDir, "package.json"), "utf8"));
     const version = pkg.version;
 
     // 3. Replace functions/metadata/ with the fresh build. Wipe first so removed upstream
