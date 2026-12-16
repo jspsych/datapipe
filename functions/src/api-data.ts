@@ -21,6 +21,7 @@ import { WriteResult, ResolvedAuth } from "./providers/types.js";
 import { claimFilename, claimFilenameWithoutCredentials, confirmClaim, CollisionCacheUnavailableError } from "./collision-cache.js";
 import { isCompactionInFlight, COMPACTION_HOLD_REASON } from "./compaction-gate.js";
 import { discardSession, isValidSessionId } from "./staging.js";
+import { getExperiment } from "./experiment-id.js";
 import { ExperimentData, UserData, RequestBody } from './interfaces';
 import { apiBase64Handler } from "./api-base64.js";
 
@@ -185,16 +186,18 @@ export async function apiDataHandler(req: Request, res: Response): Promise<void>
     if (isValidSessionId(sessionId)) await discardSession(sessionId);
   };
 
-  const exp_doc_ref: DocumentReference<DocumentData> = db.collection("experiments").doc(experimentID);
-  const exp_doc: DocumentSnapshot = await exp_doc_ref.get();
+  // null for a missing experiment AND for an id Firestore would reject
+  // outright (e.g. an unfilled "__X__" placeholder); see experiment-id.ts.
+  const exp_doc = await getExperiment(experimentID);
 
-  if (!exp_doc.exists) {
+  if (!exp_doc) {
     res.status(400).json(MESSAGES.EXPERIMENT_NOT_FOUND);
     await writeLog(experimentID, "logError", MESSAGES.EXPERIMENT_NOT_FOUND);
     return;
   }
   
 
+  const exp_doc_ref = exp_doc.ref;
   const exp_data: ExperimentData = exp_doc.data() as ExperimentData;
 
   if (!exp_data) {
@@ -384,7 +387,7 @@ export async function apiDataHandler(req: Request, res: Response): Promise<void>
       // notice -- this is what makes the dashboard's error panel show the
       // credential problem immediately, before the failure-notification email
       // (which waits for the retry worker's first attempt) ever fires.
-      await writeLog(experimentID, "logError", {...errorMessage, detail: tokenResult.detail}, logContext);
+      await writeLog(experimentID, "logError", {queued: true, ...errorMessage, detail: tokenResult.detail}, logContext);
       return;
     } catch {
       res.status(500).json(MESSAGES.UPLOAD_EXCEPTION);
@@ -498,6 +501,10 @@ export async function apiDataHandler(req: Request, res: Response): Promise<void>
         await exp_doc_ref.set({ sessions: FieldValue.increment(1) }, { merge: true });
         await cleanupPending(pendingPath); // queue-upload has its own copy
         await discardStaging();
+        // The retry worker never generates derived files, so they have to be
+        // queued here or this session's data/<base>_data.csv never exists --
+        // same reasoning as the "rehydrating" branch below.
+        await queueDerivedFiles(derivedFiles, derivedTarget, `Collision cache rehydration failed: ${detail}`);
         res.status(202).json({...MESSAGES.UPLOAD_QUEUED, metadataMessage});
         // The submission is safe (queue-upload.ts holds an encrypted copy) but
         // is not in the researcher's storage yet. Counted apart from both
@@ -505,7 +512,7 @@ export async function apiDataHandler(req: Request, res: Response): Promise<void>
         //   failed = saveData - saveDataSucceeded - saveDataQueued
         // holds exactly. See write-log.ts.
         await writeLog(experimentID, "saveDataQueued", undefined, logContext);
-        await writeLog(experimentID, "logError", {...MESSAGES.UPLOAD_EXCEPTION, detail: `Collision cache rehydration failed: ${detail}`}, logContext);
+        await writeLog(experimentID, "logError", {queued: true, ...MESSAGES.UPLOAD_EXCEPTION, detail: `Collision cache rehydration failed: ${detail}`}, logContext);
         return;
       } catch {
         res.status(500).json({...MESSAGES.UPLOAD_EXCEPTION, metadataMessage});
@@ -553,7 +560,7 @@ export async function apiDataHandler(req: Request, res: Response): Promise<void>
       await queueDerivedFiles(derivedFiles, derivedTarget, "Collision cache rehydrating");
       res.status(202).json({...MESSAGES.UPLOAD_QUEUED, metadataMessage});
       await writeLog(experimentID, "saveDataQueued", undefined, logContext);
-      await writeLog(experimentID, "logError", {...MESSAGES.UPLOAD_EXCEPTION, detail: "Collision cache rehydrating"}, logContext);
+      await writeLog(experimentID, "logError", {queued: true, ...MESSAGES.UPLOAD_EXCEPTION, detail: "Collision cache rehydrating"}, logContext);
       return;
     } catch {
       res.status(500).json({...MESSAGES.UPLOAD_EXCEPTION, metadataMessage});
@@ -632,7 +639,7 @@ export async function apiDataHandler(req: Request, res: Response): Promise<void>
       await queueDerivedFiles(derivedFiles, derivedTarget, `Queued alongside data file: ${detail}`);
       res.status(202).json({...MESSAGES.UPLOAD_QUEUED, metadataMessage});
       await writeLog(experimentID, "saveDataQueued", undefined, logContext);
-      await writeLog(experimentID, "logError", {...MESSAGES.UPLOAD_EXCEPTION, detail}, logContext);
+      await writeLog(experimentID, "logError", {queued: true, ...MESSAGES.UPLOAD_EXCEPTION, detail}, logContext);
       return;
     } catch {
       res.status(500).json({...MESSAGES.UPLOAD_EXCEPTION, metadataMessage});
@@ -687,7 +694,7 @@ export async function apiDataHandler(req: Request, res: Response): Promise<void>
       await queueDerivedFiles(derivedFiles, derivedTarget, `Queued alongside data file: Provider error ${result.providerStatus}`, result.error);
       res.status(202).json({...MESSAGES.UPLOAD_QUEUED, metadataMessage});
       await writeLog(experimentID, "saveDataQueued", undefined, logContext);
-      await writeLog(experimentID, "logError", {...MESSAGES.UPLOAD_ERROR, osfStatus: result.providerStatus, osfStatusText: result.providerMessage}, logContext);
+      await writeLog(experimentID, "logError", {queued: true, ...MESSAGES.UPLOAD_ERROR, osfStatus: result.providerStatus, osfStatusText: result.providerMessage}, logContext);
       return;
     } catch {
       res.status(400).json({...MESSAGES.UPLOAD_ERROR, metadataMessage});

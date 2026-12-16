@@ -101,12 +101,13 @@ var PluginCache = class {
    * @throws Will throw an error if the fetch operation fails.
    */
   async getPluginInfo(pluginType, variableName, version, verbose, extension) {
-    if (!(pluginType in this.pluginFields)) {
+    const cacheKey = `${extension ? "extension" : "plugin"}:${pluginType}@${version ?? ""}`;
+    if (!(cacheKey in this.pluginFields)) {
       const fields = await this.generatePluginFields(pluginType, version, verbose, extension);
-      this.pluginFields[pluginType] = fields;
+      this.pluginFields[cacheKey] = fields;
     }
-    if (variableName in this.pluginFields[pluginType])
-      return this.pluginFields[pluginType][variableName];
+    if (variableName in this.pluginFields[cacheKey])
+      return this.pluginFields[cacheKey][variableName];
     else
       return {
         description: "unknown",
@@ -346,7 +347,7 @@ function parseJsonData(content, options = {}, stats) {
       );
     }
     parsedAny = true;
-    const observations = Array.isArray(value) ? value : [value];
+    const observations = (Array.isArray(value) ? value : [value]).filter((o) => o !== null && o !== void 0);
     if (options.tagSourceRecordId) {
       for (const obs of observations) {
         if (obs !== null && typeof obs === "object" && !Array.isArray(obs) && !("source_record_id" in obs) && !("participant_id" in obs)) {
@@ -474,7 +475,7 @@ function objectsToCSV(rows, priorityCols = ["trial_index", "element_index"]) {
     const str = typeof val === "object" ? JSON.stringify(val) : String(val);
     return str.includes(",") || str.includes('"') || str.includes("\n") || str.includes("\r") ? `"${str.replace(/"/g, '""')}"` : str;
   };
-  const lines = [headers.join(",")];
+  const lines = [headers.map(escape).join(",")];
   for (const row of rows) {
     lines.push(headers.map((h) => escape(row[h])).join(","));
   }
@@ -546,7 +547,7 @@ function buildPsychDSDataFiles(args) {
   }
   return out;
 }
-async function parseCSV(input) {
+function parseCSVRaw(input, relaxQuotes) {
   if (!parse) {
     throw new Error("Parser module not loaded");
   }
@@ -556,8 +557,12 @@ async function parseCSV(input) {
       // Treat the first row as headers
       delimiter: ",",
       // Specify the delimiter (e.g., comma)
-      bom: true
+      bom: true,
       // Strip a leading UTF-8 BOM so the first header name isn't corrupted (e.g. "﻿Participant_ID")
+      // relax_quotes tolerates quotes inside unquoted fields. jsPsych writes unquoted `stimulus`
+      // HTML that contains literal `"` (e.g. `<div class = "EncodingBox">`); without relaxation
+      // csv-parse throws "Invalid Opening Quote" and the whole file is dropped.
+      relax_quotes: relaxQuotes
     }, (err, records) => {
       if (err) {
         reject(err);
@@ -566,6 +571,109 @@ async function parseCSV(input) {
       }
     });
   });
+}
+function splitCSVLine(line, commaSpaceLiteral) {
+  const fields = [];
+  let cur = "";
+  let inQuotes = false;
+  let fieldStart = true;
+  let i = 0;
+  const isDelimiterAt = (pos) => line[pos] === "," && !(commaSpaceLiteral && line[pos + 1] === " ");
+  while (i < line.length) {
+    const ch = line[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (line[i + 1] === '"') {
+          cur += '"';
+          i += 2;
+          continue;
+        }
+        if (i + 1 === line.length || isDelimiterAt(i + 1)) {
+          inQuotes = false;
+          i += 1;
+          continue;
+        }
+        cur += '"';
+        i += 1;
+        continue;
+      }
+      cur += ch;
+      i += 1;
+      continue;
+    }
+    if (fieldStart && ch === '"') {
+      inQuotes = true;
+      fieldStart = false;
+      i += 1;
+      continue;
+    }
+    if (isDelimiterAt(i)) {
+      fields.push(cur);
+      cur = "";
+      fieldStart = true;
+      i += 1;
+      continue;
+    }
+    cur += ch;
+    fieldStart = false;
+    i += 1;
+  }
+  fields.push(cur);
+  return fields;
+}
+function repairParseCSV(input, originalError) {
+  const content = input.charCodeAt(0) === 65279 ? input.slice(1) : input;
+  const lines = content.split(/\r\n|\r|\n/).filter((l) => l.trim() !== "");
+  if (lines.length === 0) return [];
+  const headers = splitCSVLine(lines[0], false);
+  const rows = [];
+  let repaired = 0;
+  const skipped = [];
+  for (let li = 1; li < lines.length; li++) {
+    let fields = splitCSVLine(lines[li], false);
+    if (fields.length !== headers.length) {
+      fields = splitCSVLine(lines[li], true);
+      if (fields.length !== headers.length) {
+        skipped.push(li + 1);
+        continue;
+      }
+      repaired += 1;
+    }
+    rows.push(Object.fromEntries(headers.map((h, ci) => [h, fields[ci]])));
+  }
+  if (rows.length === 0 && lines.length > 1) throw originalError;
+  if (repaired > 0) {
+    console.warn(
+      `CSV repair: ${repaired} row(s) contained unquoted text with embedded quotes/commas and were reassembled to the header's ${headers.length} columns. Verify the output; the original file is malformed CSV.`
+    );
+  }
+  if (skipped.length > 0) {
+    console.warn(
+      `CSV repair: ${skipped.length} row(s) could not be matched to the header's ${headers.length} columns and were skipped (line${skipped.length === 1 ? "" : "s"} ${skipped.slice(0, 10).join(", ")}${skipped.length > 10 ? ", \u2026" : ""}).`
+    );
+  }
+  return rows;
+}
+async function parseCSV(input, { relaxQuotes = true } = {}) {
+  if (!relaxQuotes) return parseCSVRaw(input, false);
+  try {
+    return await parseCSVRaw(input, false);
+  } catch {
+    try {
+      return await parseCSVRaw(input, true);
+    } catch (err) {
+      return repairParseCSV(input, err);
+    }
+  }
+}
+async function parseCSVForWrite(input) {
+  try {
+    const rows = await parseCSV(input, { relaxQuotes: false });
+    return { rows, verbatimSafe: true };
+  } catch {
+    const rows = await parseCSV(input);
+    return { rows, verbatimSafe: false };
+  }
 }
 
 // src/VariablesMap.ts
@@ -581,6 +689,24 @@ var VariablesMap = class _VariablesMap {
    * @constructor
    */
   constructor() {
+    /**
+     * Per-variable Set mirroring each variable's `levels` array, used for O(1) dedup while the
+     * serialized `levels` field stays a string[] in insertion order. Keyed by the stored variable
+     * object reference (a getter that returns a copy never poisons this). Rebuilt lazily from the
+     * array the first time a variable is seen (e.g. levels pre-loaded from an existing dataset).
+     *
+     * @private
+     */
+    this.levelsSets = /* @__PURE__ */ new WeakMap();
+    /**
+     * Optional opt-in cap on the number of distinct levels stored per variable. `null` (default)
+     * means no cap — the stress suite codifies that there is NO default limit. When set, further
+     * distinct levels past the cap are dropped and a one-time warning is logged per variable.
+     *
+     * @private
+     */
+    this.levelsCap = null;
+    this.levelsCapWarned = /* @__PURE__ */ new Set();
     this.generateDefaultVariables();
   }
   /**
@@ -655,14 +781,26 @@ var VariablesMap = class _VariablesMap {
     this.variables = {};
   }
   /**
+   * Opt-in cap on the number of distinct levels stored per variable. Threaded from generate()'s
+   * options. `null` disables the cap (the default). Not a default limit — the stress suite relies
+   * on no cap being applied unless a caller explicitly asks for one.
+   */
+  setLevelsCap(cap) {
+    this.levelsCap = cap;
+  }
+  /**
    * Returns a list of the variables instead of an object according to the Psych-DS format.
+   *
+   * This is a GETTER and must never mutate stored state. Each variable is shallow-copied and its
+   * description is collapsed on a copy, so calling getMetadata()/getList() then generate() again
+   * (the CLI's multi-file flow) can't corrupt the stored per-plugin description maps.
    *
    * @returns {{}[]} - The list of variables represented as objects.
    */
   getList() {
     var var_list = [];
     for (const key of Object.keys(this.variables)) {
-      const variable = this.variables[key];
+      const variable = { ...this.variables[key] };
       variable["description"] = this.collapseDescription(variable["description"]);
       var_list.push(variable);
     }
@@ -683,19 +821,17 @@ var VariablesMap = class _VariablesMap {
     if (typeof description !== "object" || description === null) {
       return description;
     }
-    if (Object.keys(description).length === 0) {
+    const desc = { ...description };
+    if (Object.keys(desc).length === 0) {
       console.error("Empty description");
       return "unknown";
     }
-    if (Object.keys(description).length > 1 && "default" in description) {
-      delete description["default"];
-    }
-    for (const descKey of Object.keys(description)) {
-      if (description[descKey] === "unknown" && Object.keys(description).length > 1) {
-        delete description[descKey];
-      }
-    }
-    return Object.values(description).join(" | ");
+    const userDefault = "default" in desc && desc["default"] !== "unknown" && String(desc["default"]).trim() !== "" ? String(desc["default"]) : null;
+    delete desc["default"];
+    const pluginDescriptions = Object.values(desc).filter((v) => v !== "unknown");
+    const parts = userDefault !== null ? [userDefault, ...pluginDescriptions] : pluginDescriptions;
+    if (parts.length === 0) return "unknown";
+    return [...new Set(parts)].join(" | ");
   }
   /**
    * Allows user to set a variable and includes all the fields that are possible according to
@@ -803,18 +939,33 @@ var VariablesMap = class _VariablesMap {
    * @param {*} added_value - The value being added to the levels field.
    */
   updateLevels(updated_var, added_value) {
-    if (typeof added_value === "object")
-      return;
+    if (typeof added_value === "object") return;
+    let level = typeof added_value === "string" ? added_value : String(added_value);
     const MAX_LENGTH = 50;
-    if (added_value.length > MAX_LENGTH) {
-      added_value = added_value.substring(0, MAX_LENGTH) + "...";
+    if (level.length > MAX_LENGTH) {
+      level = level.substring(0, MAX_LENGTH) + "...";
     }
     if (!Array.isArray(updated_var["levels"])) {
       updated_var["levels"] = [];
     }
-    if (!updated_var["levels"].includes(added_value)) {
-      updated_var["levels"].push(added_value);
+    let seen = this.levelsSets.get(updated_var);
+    if (!seen) {
+      seen = new Set(updated_var["levels"]);
+      this.levelsSets.set(updated_var, seen);
     }
+    if (seen.has(level)) return;
+    if (this.levelsCap !== null && updated_var["levels"].length >= this.levelsCap) {
+      const name = updated_var["name"];
+      if (!this.levelsCapWarned.has(name)) {
+        this.levelsCapWarned.add(name);
+        console.warn(
+          `Variable "${name}" reached the configured levelsCap (${this.levelsCap}); additional distinct levels are dropped.`
+        );
+      }
+      return;
+    }
+    seen.add(level);
+    updated_var["levels"].push(level);
   }
   /**
    * Logic to update the min and max for the specific value.
@@ -825,9 +976,11 @@ var VariablesMap = class _VariablesMap {
    * @param {*} field_name - The name of field that is being checked (min or max).
    */
   updateMinMax(updated_var, added_value, field_name) {
-    if (!("minValue" in updated_var) || !("maxValue" in updated_var)) {
-      updated_var["maxValue"] = updated_var["minValue"] = added_value;
-      return;
+    if (!("minValue" in updated_var)) {
+      updated_var["minValue"] = added_value;
+    }
+    if (!("maxValue" in updated_var)) {
+      updated_var["maxValue"] = added_value;
     }
     if (field_name === "minValue" && updated_var["minValue"] > added_value) {
       updated_var["minValue"] = added_value;
@@ -845,9 +998,16 @@ var VariablesMap = class _VariablesMap {
    * @param {*} added_value - The value to be added with the key being the name of the plugin and the key being the description field.
    */
   updateDescription(updated_var, added_value) {
+    if (typeof added_value === "string") {
+      added_value = { default: added_value };
+    }
+    if (typeof added_value !== "object" || added_value === null) {
+      console.error("Description update passed in bad format", added_value);
+      return;
+    }
     const add_key = Object.keys(added_value)[0];
     const add_value = Object.values(added_value)[0];
-    if (add_key === "undefined" || add_value === "undefined") {
+    if (add_key === void 0 || add_value === void 0) {
       console.error("New value is passed in bad format", added_value);
       return;
     }
@@ -877,6 +1037,19 @@ var VariablesMap = class _VariablesMap {
    */
   updateName(updated_var, added_value) {
     const old_name = updated_var["name"];
+    if (typeof added_value !== "string" || added_value === "") {
+      console.warn(
+        `Cannot rename variable "${old_name}" to an empty or non-string name. Rename skipped.`
+      );
+      return;
+    }
+    if (added_value === old_name) return;
+    if (this.containsVariable(added_value)) {
+      console.warn(
+        `Cannot rename variable "${old_name}" to "${added_value}": a variable with that name already exists. Rename skipped.`
+      );
+      return;
+    }
     updated_var["name"] = added_value;
     delete this.variables[old_name];
     this.setVariable(updated_var);
@@ -904,7 +1077,7 @@ var JsPsychMetadata = class {
    * @constructor
    * @param {JsPsych} JsPsych
    */
-  constructor(verbose) {
+  constructor(verbose = false) {
     /**
      * Initializes a set that contains the variable fields that are to be ignored, so can help with later 
      * logic when generating data.
@@ -929,6 +1102,11 @@ var JsPsychMetadata = class {
     this.extractedObjects = /* @__PURE__ */ new Map();
     this.arrayJoinKeys = ["trial_index"];
     this.mixedColumns = /* @__PURE__ */ new Set();
+    // Memoizes (extension, pluginType, version, variable) tuples whose plugin/extension description
+    // has already been fetched+merged during the current generate() call. The description for a
+    // given (variable, plugin) pair is identical on every row, so after the first row we skip the
+    // await and the redundant updateDescription merge. Reset at the start of each generate().
+    this.seenDescriptionPairs = /* @__PURE__ */ new Set();
     this.metadata = {};
     this.setMetadataField("name", "title");
     this.setMetadataField("schemaVersion", "Psych-DS 0.4.0");
@@ -987,7 +1165,7 @@ var JsPsychMetadata = class {
    * @returns {{}} - Final Metadata object
    */
   getMetadata() {
-    const res = this.metadata;
+    const res = { ...this.metadata };
     res["author"] = this.authors.getList();
     res["variableMeasured"] = this.variables.getList();
     return res;
@@ -1008,7 +1186,7 @@ var JsPsychMetadata = class {
    * @returns {{}} - Final Metadata object
    */
   getMetadataFields() {
-    const res = this.metadata;
+    const res = { ...this.metadata };
     delete res["author"];
     delete res["variableMeasured"];
     return res;
@@ -1174,9 +1352,10 @@ var JsPsychMetadata = class {
     console.warn(msg);
   }
   /**
-   * Method that allows you to display metadata at the end of an experiment.
+   * Method that allows you to display metadata at the end of an experiment by appending a
+   * formatted <pre> block into the provided element.
    *
-   * @param {string} [elementId="jspsych-metadata-display"] - Id for how to style the metadata. Defaults to default styling.
+   * @param {HTMLElement} display_element - The DOM element to append the metadata display into.
    */
   displayMetadata(display_element) {
     const elementId = "jspsych-metadata-display";
@@ -1239,6 +1418,8 @@ var JsPsychMetadata = class {
     this.extractedArrays = /* @__PURE__ */ new Map();
     this.extractedObjects = /* @__PURE__ */ new Map();
     this.arrayJoinKeys = options.arrayJoinKeys ?? ["trial_index"];
+    this.seenDescriptionPairs = /* @__PURE__ */ new Set();
+    this.variables.setLevelsCap(options.levelsCap ?? null);
     var parsed_data;
     let synthesizedSourceRecordId = options.synthesizedSourceRecordId ?? false;
     if (Array.isArray(data)) {
@@ -1252,6 +1433,14 @@ var JsPsychMetadata = class {
     }
     if (!Array.isArray(parsed_data)) {
       throw new Error("Parsed data is not in correct format: Expected an array of observations");
+    }
+    const isObservationObject = (o) => o !== null && typeof o === "object" && !Array.isArray(o);
+    const skipped = parsed_data.filter((o) => !isObservationObject(o)).length;
+    if (skipped > 0) {
+      console.warn(
+        `Skipping ${skipped} non-object observation${skipped > 1 ? "s" : ""} (e.g. a null row) in the input data.`
+      );
+      parsed_data = parsed_data.filter(isObservationObject);
     }
     const { dropped } = stripUnnamedColumns(parsed_data);
     if (dropped.length > 0) {
@@ -1297,8 +1486,8 @@ var JsPsychMetadata = class {
   async generateObservation(observation) {
     const version = observation["plugin_version"] ? observation["plugin_version"] : null;
     const pluginType = observation["trial_type"];
-    const extensionType = observation["extension_type"];
-    const extensionVersion = observation["extension_version"];
+    const extensionType = this.normalizeToArray(observation["extension_type"]);
+    const extensionVersion = this.normalizeToArray(observation["extension_version"]);
     const joinValues = this.arrayJoinKeys.reduce((acc, k) => {
       acc[k] = observation[k];
       return acc;
@@ -1322,8 +1511,10 @@ var JsPsychMetadata = class {
         continue;
       }
       if (type === "string") {
-        const asNumber = Number(value);
-        if (value.trim() !== "" && Number.isFinite(asNumber)) {
+        const trimmed = value.trim();
+        const asNumber = Number(trimmed);
+        const isFractionLiteral = /^[+-]?(0|[1-9]\d*)\.\d+$/.test(trimmed);
+        if (trimmed !== "" && Number.isFinite(asNumber) && (String(asNumber) === trimmed || isFractionLiteral)) {
           type = "number";
           value = asNumber;
         } else if (value.startsWith("{") || value.startsWith("[")) {
@@ -1354,11 +1545,10 @@ var JsPsychMetadata = class {
         } else {
           await this.generateMetadata(variable, value, pluginType, version);
         }
-        if (extensionType) {
+        if (extensionType.length > 0) {
           await Promise.all(
             extensionType.map(async (ext, index) => {
-              if (ext && extensionVersion[index])
-                await this.generateMetadata(variable, value, ext, extensionVersion[index], true);
+              if (ext) await this.generateMetadata(variable, value, ext, extensionVersion?.[index], true);
             })
           );
         }
@@ -1394,12 +1584,16 @@ var JsPsychMetadata = class {
       if (existing.value === "unknown") this.updateVariable(variable, "value", type);
     }
     if (pluginType) {
-      const pluginInfo = await this.getPluginInfo(pluginType, variable, version, extension);
-      const description = pluginInfo["description"];
-      const new_description = description ? { [pluginType]: description } : { [pluginType]: "unknown" };
-      this.updateVariable(variable, "description", new_description);
+      const pairKey = `${extension ? "1" : "0"}\0${pluginType}\0${version ?? ""}\0${variable}`;
+      if (!this.seenDescriptionPairs.has(pairKey)) {
+        this.seenDescriptionPairs.add(pairKey);
+        const pluginInfo = await this.getPluginInfo(pluginType, variable, version, extension);
+        const description = pluginInfo["description"];
+        const new_description = description ? { [pluginType]: description } : { [pluginType]: "unknown" };
+        this.updateVariable(variable, "description", new_description);
+      }
     }
-    this.updateFields(variable, value, type);
+    if (!extension) this.updateFields(variable, value, type);
   }
   /**
    * This calls an update to the individual fields of the metadata, updating levels and 
@@ -1701,6 +1895,25 @@ var JsPsychMetadata = class {
   async getPluginInfo(pluginType, variableName, version, extension) {
     return this.pluginCache.getPluginInfo(pluginType, variableName, version, this.verbose, extension);
   }
+  /**
+   * Normalizes an extension_type / extension_version cell into an array. Handles the shapes seen
+   * across data sources: a real array (JSON) is returned as-is; a JSON-array string (CSV export,
+   * e.g. '["mouse-tracking"]') is parsed; a single bare string is wrapped; null/undefined/empty
+   * becomes []. Any other primitive is wrapped in a single-element array.
+   */
+  normalizeToArray(value) {
+    if (value === null || value === void 0 || value === "") return [];
+    if (Array.isArray(value)) return value;
+    if (typeof value === "string") {
+      const trimmed = value.trim();
+      if (trimmed.startsWith("[")) {
+        const parsed = tryParseJSON(trimmed);
+        if (Array.isArray(parsed)) return parsed;
+      }
+      return [value];
+    }
+    return [value];
+  }
 };
 export {
   PSYCHDS_IGNORE_CONTENT,
@@ -1715,6 +1928,7 @@ export {
   isValidPsychDSDataFilename,
   objectsToCSV,
   parseCSV,
+  parseCSVForWrite,
   parseJsonData,
   stripUnnamedColumns,
   toPsychDSValue,

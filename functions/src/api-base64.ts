@@ -1,7 +1,6 @@
 import type { Request } from "firebase-functions/v2/https";
 import type { Response } from "express";
 import { randomUUID } from "crypto";
-import { DocumentReference, DocumentData, DocumentSnapshot } from "firebase-admin/firestore";
 import { db } from "./app.js";
 import writeLog from "./write-log.js";
 import isBase64 from "is-base64";
@@ -13,6 +12,7 @@ import { getProviderForExperiment, claimNameFor } from "./providers/index.js";
 import { WriteResult, ResolvedAuth } from "./providers/types.js";
 import { claimFilename, claimFilenameWithoutCredentials, confirmClaim, CollisionCacheUnavailableError } from "./collision-cache.js";
 import { isCompactionInFlight, COMPACTION_HOLD_REASON } from "./compaction-gate.js";
+import { getExperiment } from "./experiment-id.js";
 import { ExperimentData, UserData } from './interfaces';
 
 // NO onRequest OPTIONS HERE ANY MORE. apiBase64Handler used to also back a
@@ -33,15 +33,17 @@ export async function apiBase64Handler(req: Request, res: Response): Promise<voi
     return;
   }
 
-  const exp_doc_ref: DocumentReference<DocumentData> = db.collection("experiments").doc(experimentID);
-  const exp_doc: DocumentSnapshot = await exp_doc_ref.get();
+  // null for a missing experiment AND for an id Firestore would reject
+  // outright (e.g. an unfilled "__X__" placeholder); see experiment-id.ts.
+  const exp_doc = await getExperiment(experimentID);
 
-  if (!exp_doc.exists) {
+  if (!exp_doc) {
     res.status(400).json(MESSAGES.EXPERIMENT_NOT_FOUND);
     await writeLog(experimentID, "logError", MESSAGES.EXPERIMENT_NOT_FOUND);
     return;
   }
 
+  const exp_doc_ref = exp_doc.ref;
   const exp_data: ExperimentData = exp_doc.data() as ExperimentData;
 
   if (!exp_data) {
@@ -177,7 +179,7 @@ export async function apiBase64Handler(req: Request, res: Response): Promise<voi
       await writeLog(experimentID, "saveBase64DataQueued", undefined, logContext);
       // The original credential-specific message, not a generic queued
       // notice -- see the matching comment in api-data.ts.
-      await writeLog(experimentID, "logError", {...errorMessage, detail: tokenResult.detail}, logContext);
+      await writeLog(experimentID, "logError", {queued: true, ...errorMessage, detail: tokenResult.detail}, logContext);
       return;
     } catch {
       res.status(500).json(MESSAGES.UPLOAD_EXCEPTION);
@@ -223,7 +225,7 @@ export async function apiBase64Handler(req: Request, res: Response): Promise<voi
         // Held for retry, not stored and not refused -- see the matching
         // comment in api-data.ts and the header of write-log.ts.
         await writeLog(experimentID, "saveBase64DataQueued", undefined, logContext);
-        await writeLog(experimentID, "logError", {...MESSAGES.UPLOAD_EXCEPTION, detail: `Collision cache rehydration failed: ${detail}`}, logContext);
+        await writeLog(experimentID, "logError", {queued: true, ...MESSAGES.UPLOAD_EXCEPTION, detail: `Collision cache rehydration failed: ${detail}`}, logContext);
         return;
       } catch {
         res.status(500).json(MESSAGES.UPLOAD_EXCEPTION);
@@ -256,7 +258,7 @@ export async function apiBase64Handler(req: Request, res: Response): Promise<voi
       await cleanupPending(pendingPath); // queue-upload has its own copy
       res.status(202).json(MESSAGES.UPLOAD_QUEUED);
       await writeLog(experimentID, "saveBase64DataQueued", undefined, logContext);
-      await writeLog(experimentID, "logError", {...MESSAGES.UPLOAD_EXCEPTION, detail: "Collision cache rehydrating"}, logContext);
+      await writeLog(experimentID, "logError", {queued: true, ...MESSAGES.UPLOAD_EXCEPTION, detail: "Collision cache rehydrating"}, logContext);
       return;
     } catch {
       res.status(500).json(MESSAGES.UPLOAD_EXCEPTION);
@@ -320,7 +322,7 @@ export async function apiBase64Handler(req: Request, res: Response): Promise<voi
       await cleanupPending(pendingPath); // queue-upload has its own copy
       res.status(202).json(MESSAGES.UPLOAD_QUEUED);
       await writeLog(experimentID, "saveBase64DataQueued", undefined, logContext);
-      await writeLog(experimentID, "logError", {...MESSAGES.UPLOAD_EXCEPTION, detail}, logContext);
+      await writeLog(experimentID, "logError", {queued: true, ...MESSAGES.UPLOAD_EXCEPTION, detail}, logContext);
       return;
     } catch {
       res.status(500).json(MESSAGES.UPLOAD_EXCEPTION);
@@ -363,7 +365,7 @@ export async function apiBase64Handler(req: Request, res: Response): Promise<voi
       await cleanupPending(pendingPath); // queue-upload has its own copy
       res.status(202).json(MESSAGES.UPLOAD_QUEUED);
       await writeLog(experimentID, "saveBase64DataQueued", undefined, logContext);
-      await writeLog(experimentID, "logError", {...MESSAGES.UPLOAD_ERROR, osfStatus: result.providerStatus, osfStatusText: result.providerMessage}, logContext);
+      await writeLog(experimentID, "logError", {queued: true, ...MESSAGES.UPLOAD_ERROR, osfStatus: result.providerStatus, osfStatusText: result.providerMessage}, logContext);
       return;
     } catch {
       res.status(400).json(MESSAGES.UPLOAD_ERROR);

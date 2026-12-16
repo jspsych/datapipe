@@ -64,7 +64,10 @@ jobs:
           _This issue is updated automatically by \`.github/workflows/metadata-drift-check.yml\`._
           EOF
           )
-          EXISTING=$(gh issue list --state open --search "$ISSUE_TITLE in:title" --json number --jq '.[0].number')
+          # Match the title locally. GitHub's search finds nothing for a query
+          # containing "[metadata-sync]", so this used to open a new issue every week.
+          EXISTING=$(gh issue list --state open --limit 500 --json number,title \
+            --jq '[.[] | select(.title == env.ISSUE_TITLE)][0].number // empty')
           if [ -n "$EXISTING" ]; then
             echo "Updating existing issue #$EXISTING"
             gh issue edit "$EXISTING" --body "$BODY"

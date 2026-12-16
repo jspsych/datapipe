@@ -1,7 +1,6 @@
 export declare const PSYCHDS_IGNORE_FILENAME = ".psychds-ignore";
 export declare const PSYCHDS_IGNORE_CONTENT = "**/raw/\n.psychds-ignore\n";
 export declare function saveTextToFile(textstr: string, filename: string): void;
-export declare function JSON2CSV(objArray: any): string;
 export declare function tryParseJSON(value: string): any | null;
 /**
  * Some jsPsych exports (e.g. from OSF) wrap the trials array as { "trials": [...] }
@@ -185,4 +184,29 @@ export interface BuildPsychDSDataFilesArgs {
  * programming error — callers derive `base` with {@link deriveFallbackBase} or a validated plan).
  */
 export declare function buildPsychDSDataFiles(args: BuildPsychDSDataFilesArgs): PsychDSDataFile[];
-export declare function parseCSV(input: any): Promise<unknown>;
+/**
+ * Parses CSV content, escalating leniency only as far as the file requires:
+ * 1. strict RFC-4180 (well-formed files never risk lenient reinterpretation),
+ * 2. csv-parse `relax_quotes` (unescaped `"` inside fields, no embedded commas),
+ * 3. row-repair fallback (fields with BOTH embedded quotes and commas — see repairParseCSV).
+ * With `relaxQuotes: false` only stage 1 runs and malformed input throws; parseCSVForWrite
+ * uses that as its verbatim-bytes probe.
+ */
+export declare function parseCSV(input: any, { relaxQuotes }?: {
+    relaxQuotes?: boolean;
+}): Promise<Record<string, any>[]>;
+/**
+ * Parse a CSV for the write path, also reporting whether it was already strictly RFC-4180 valid.
+ *
+ * `verbatimSafe` is true only when the content parses under strict quoting. When it's false the
+ * file parsed solely because of quote relaxation (e.g. jsPsych `stimulus` HTML with unescaped
+ * `"`), so its exact bytes are NOT safe to copy into the Psych-DS `data/` payload: the validator
+ * strict-parses CSV too and would reject the malformed file (`CSV_FORMATTING_ERROR`). Callers
+ * pass `mainContent` (verbatim) only when `verbatimSafe`, otherwise they re-serialise the parsed
+ * rows so the written CSV is well-formed. A clean file is parsed once; only a malformed one is
+ * parsed twice (strict probe, then lenient).
+ */
+export declare function parseCSVForWrite(input: string): Promise<{
+    rows: Array<Record<string, any>>;
+    verbatimSafe: boolean;
+}>;

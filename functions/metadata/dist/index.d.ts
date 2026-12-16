@@ -59,6 +59,7 @@ export default class JsPsychMetadata {
     private extractedObjects;
     private arrayJoinKeys;
     private mixedColumns;
+    private seenDescriptionPairs;
     /**
      * Creates an instance of JsPsychMetadata while passing in JsPsych object to have access to context
      *  allowing it to access the screen printing information.
@@ -219,9 +220,10 @@ export default class JsPsychMetadata {
     getArrayJoinKeys(): string[];
     private warnJoinKeyUniqueness;
     /**
-     * Method that allows you to display metadata at the end of an experiment.
+     * Method that allows you to display metadata at the end of an experiment by appending a
+     * formatted <pre> block into the provided element.
      *
-     * @param {string} [elementId="jspsych-metadata-display"] - Id for how to style the metadata. Defaults to default styling.
+     * @param {HTMLElement} display_element - The DOM element to append the metadata display into.
      */
     displayMetadata(display_element: any): void;
     /**
@@ -261,6 +263,7 @@ export default class JsPsychMetadata {
         arrayJoinKeys?: string[];
         suppressJoinKeyWarning?: boolean;
         synthesizedSourceRecordId?: boolean;
+        levelsCap?: number;
     }): Promise<void>;
     /**
      * This function iterates through the entire row of data stepping through one column at a time.
@@ -387,7 +390,14 @@ export default class JsPsychMetadata {
      * @throws Will throw an error if the fetch operation fails.
      */
     private getPluginInfo;
+    /**
+     * Normalizes an extension_type / extension_version cell into an array. Handles the shapes seen
+     * across data sources: a real array (JSON) is returned as-is; a JSON-array string (CSV export,
+     * e.g. '["mouse-tracking"]') is parsed; a single bare string is wrapped; null/undefined/empty
+     * becomes []. Any other primitive is wrapped in a single-element array.
+     */
+    private normalizeToArray;
 }
 export { AuthorFields, VariableFields };
-export { analyzeJoinKeys, parseCSV, parseJsonData, unwrapTrials, isValidPsychDSDataFilename, toPsychDSValue, deriveArrayFilename, objectsToCSV, disambiguateArrayFilename, deriveFallbackBase, buildPsychDSDataFiles, stripUnnamedColumns, hasUnnamedColumns, PSYCHDS_IGNORE_FILENAME, PSYCHDS_IGNORE_CONTENT } from "./utils";
+export { analyzeJoinKeys, parseCSV, parseCSVForWrite, parseJsonData, unwrapTrials, isValidPsychDSDataFilename, toPsychDSValue, deriveArrayFilename, objectsToCSV, disambiguateArrayFilename, deriveFallbackBase, buildPsychDSDataFiles, stripUnnamedColumns, hasUnnamedColumns, PSYCHDS_IGNORE_FILENAME, PSYCHDS_IGNORE_CONTENT } from "./utils";
 export type { JoinKeyAnalysis, PsychDSDataFile, BuildPsychDSDataFilesArgs } from "./utils";
