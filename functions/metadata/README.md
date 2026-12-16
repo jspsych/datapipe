@@ -2,9 +2,8 @@
 
 This directory is a **built, committed copy** of `@jspsych/metadata`, produced by
 `functions/scripts/sync-metadata.mjs`. `functions/package.json` references it as
-`"file:metadata"` and `functions/src` imports it through the `@jspsych/metadata`
-package name (never `../metadata/dist/` paths directly), so deploys need no
-metadata build step.
+`"file:metadata"` and `functions/src` imports `../metadata/dist/index.js` directly, so
+deploys need no metadata build step.
 
 ## Why vendored instead of an npm dependency?
 The version published to npm lags the fixes on the upstream `main` branch (nested
@@ -12,10 +11,10 @@ object/array expansion, the `getExtractedArrays`/`getExtractedObjects` APIs, etc
 pin to a specific upstream commit and rebuild from it until upstream cuts a fresh release.
 
 ## Current pin
-- **Package:** @jspsych/metadata 0.0.3
+- **Package:** @jspsych/metadata 0.1.0
 - **Source:** https://github.com/jspsych/metadata.git
-- **Commit:** `224d336f8c6e6c67f22e345787f7fd3256bc4cf6` (224d336f8c6e), 2026-06-26T11:29:40-04:00
-- **Synced:** 2026-07-01T21:31:30.852Z
+- **Commit:** `d33e87bbe94bd011b4aed2938e71ed05e0f06bc4` (d33e87bbe94b), 2026-07-25T13:09:17-04:00
+- **Synced:** 2026-12-14T16:06:52.035Z
 
 (Machine-readable: `VENDORED_FROM.json`.)
 

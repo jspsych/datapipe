@@ -248,6 +248,10 @@ export default function WhatsChangedPage() {
           Use <strong>Clear this list</strong> once you have dealt with the
           entries. Later refusals appear as they happen.
         </Text>
+        <Text maxW="70ch">
+          The list also shows files your storage provider could not take right
+          away. Those were not refused: DataPipe keeps a copy and retries.
+        </Text>
         <GuidanceLine
           href="/docs/experiments/validation#rejected-data-is-gone"
           linkText="Rejected data is gone"

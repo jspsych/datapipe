@@ -11,7 +11,7 @@ jest.mock("../lib/firebase", () => ({
   db: {},
 }));
 
-import ErrorPanel, { METADATA_KEPT_NOTE, formatErrorTime } from "../components/dashboard/ErrorPanel";
+import ErrorPanel, { DELAYED_NOTE, METADATA_KEPT_NOTE, formatErrorTime } from "../components/dashboard/ErrorPanel";
 
 function renderPanel(props) {
   return render(
@@ -159,6 +159,46 @@ describe("ErrorPanel — the refusal that keeps the data", () => {
     renderPanel({ errors: [row("METADATA_ERROR")], totalCount: 1 });
     expect(screen.queryByText(/did not reach your storage provider/)).toBeNull();
     expect(screen.getByText(/DataPipe refused these submissions\./)).toBeInTheDocument();
+  });
+});
+
+describe("ErrorPanel — uploads that were delayed, not rejected", () => {
+  // A real researcher's log: both files were queued and stored by a retry,
+  // and the panel told them DataPipe had refused both. Written before the
+  // `queued` flag existed, so only the codes identify them.
+  const unflagged = [
+    {
+      error: "UPLOAD_EXCEPTION",
+      message: "An unexpected error occurred while uploading the data to the storage provider",
+      detail: "Collision cache rehydration failed: Zenodo listing failed: 504 Gateway Time-out",
+      time: recentTimestamp,
+    },
+    {
+      error: "UPLOAD_ERROR",
+      message: "An error occurred while uploading the data to the storage provider",
+      osfStatus: 504,
+      time: recentTimestamp,
+    },
+  ];
+
+  it("never calls them rejected or refused, even without the queued flag", () => {
+    renderPanel({ errors: unflagged, totalCount: 2 });
+    expect(screen.getByText("2 files could not be stored right away.")).toBeInTheDocument();
+    expect(screen.getByText(/This data was not rejected/)).toBeInTheDocument();
+    expect(screen.queryByText(/were rejected|refused/i)).not.toBeInTheDocument();
+    expect(screen.getByText("Show what happened")).toBeInTheDocument();
+  });
+
+  it("counts each kind separately in a mixed list, and marks only the delayed rows", () => {
+    renderPanel({
+      errors: [{ error: "INVALID_DATA", message: "m", time: recentTimestamp }, ...unflagged],
+      totalCount: 3,
+    });
+    expect(
+      screen.getByText("1 submission was rejected, and 2 files could not be stored right away.")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByText("Show what happened"));
+    expect(screen.getAllByText(DELAYED_NOTE)).toHaveLength(2);
   });
 });
 

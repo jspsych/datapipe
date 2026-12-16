@@ -2,7 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import { Box, Accordion, Table, Text, Button } from "@chakra-ui/react";
 
 import { auth } from "../../lib/firebase";
-import { relativeErrorTime, visibleErrors } from "../../lib/error-panel";
+import {
+  errorHeadline,
+  isDelayedUpload,
+  relativeErrorTime,
+  visibleErrors,
+} from "../../lib/error-panel";
 import SectionPanel from "./SectionPanel";
 import StatusIndicator from "../ui/StatusIndicator";
 import FormErrorAlert from "../ui/FormErrorAlert";
@@ -21,6 +26,15 @@ const MAX_ROWS = 20;
 export const METADATA_KEPT_NOTE =
   "The raw data was kept. DataPipe stores it in your storage provider without " +
   "Psych-DS metadata, usually within about half an hour.";
+
+export const DELAYED_NOTE =
+  "This data was not rejected. DataPipe keeps a copy and retries automatically.";
+
+// Says where to look rather than claiming delivery: this panel is hidden while
+// the queue has entries, but it also renders if the queue could not be read.
+const DELAYED_BODY =
+  "Files still waiting, or out of retries, are listed on this page with a " +
+  "download button. If none are listed, check your storage provider for the files.";
 
 /**
  * `time` on an error entry comes in two shapes and both are live at once:
@@ -83,7 +97,10 @@ async function requestClearErrors(experimentId) {
 }
 
 /**
- * ErrorPanel — the record of submissions the API rejected for this experiment.
+ * ErrorPanel — the record of submissions the API rejected for this experiment,
+ * and of uploads it accepted but could not store on the first try. Both are
+ * `logError` entries; `isDelayedUpload` (lib/error-panel.js) separates them,
+ * and only the first kind may be described as rejected or refused.
  *
  * Three things were wrong with the ORIGINAL version, all of them frontend:
  *
@@ -191,6 +208,7 @@ export default function ErrorPanel({
   // array is not re-sorted by `time`: entries written before the Timestamp
   // change carry a formatted string instead, and a mixed-type sort would
   // scramble the order that insertion already gets right).
+  const headline = errorHeadline({ count, rows });
   const recent = rows.slice(-MAX_ROWS).reverse();
   const mostRecent = rows[rows.length - 1];
 
@@ -246,17 +264,17 @@ export default function ErrorPanel({
   }
 
   return (
-    <SectionPanel borderLeftWidth="3px" borderLeftColor="status.error">
+    <SectionPanel borderLeftWidth="3px" borderLeftColor={headline.onlyDelays ? "status.warning" : "status.error"}>
       <StatusIndicator
-        status="error"
-        label={
-          count === 1
-            ? "One submission to this experiment was rejected."
-            : `${count} submissions to this experiment were rejected.`
-        }
+        status={headline.onlyDelays ? "warning" : "error"}
+        label={headline.label}
       />
       <Text fontSize="sm" color="fg.muted" mt={2} mb={4}>
-        DataPipe refused these submissions.
+        {headline.onlyDelays
+          ? `${DELAYED_NOTE} ${DELAYED_BODY}`
+          : headline.delayed > 0
+            ? `DataPipe refused the rejected submissions. It keeps a copy of the delayed files and retries automatically. ${DELAYED_BODY}`
+            : "DataPipe refused these submissions."}
         {recentPhrase && <> {recentPhrase}</>}
       </Text>
 
@@ -271,7 +289,9 @@ export default function ErrorPanel({
               <Box as="span" flex="1" textAlign="left" fontSize="sm">
                 {count > MAX_ROWS
                   ? `Show the ${MAX_ROWS} most recent of ${count}`
-                  : "Show what was rejected"}
+                  : headline.delayed > 0
+                    ? "Show what happened"
+                    : "Show what was rejected"}
               </Box>
               <Accordion.ItemIndicator />
             </Accordion.ItemTrigger>
@@ -322,6 +342,13 @@ export default function ErrorPanel({
                           {error?.error === "METADATA_ERROR" && (
                             <Text fontSize="sm" color="fg.muted" mt={2}>
                               {METADATA_KEPT_NOTE}
+                            </Text>
+                          )}
+                          {/* Only in a mixed list: when every row is a
+                              delay, the panel's own sentence says this. */}
+                          {!headline.onlyDelays && isDelayedUpload(error) && (
+                            <Text fontSize="sm" color="fg.muted" mt={2}>
+                              {DELAYED_NOTE}
                             </Text>
                           )}
                           {error?.error && (

@@ -1,4 +1,4 @@
-import jsPsychMetadata, { parseCSV, parseJsonData } from '@jspsych/metadata';
+import jsPsychMetadata, { parseCSVForWrite, parseJsonData } from '@jspsych/metadata';
 import { Metadata } from './interfaces';
 import { ExtractionResult } from './metadata-derived-files.js';
 
@@ -15,7 +15,10 @@ export interface ProducedMetadata extends ExtractionResult {
   // The original CSV text, verbatim, when the submission was CSV — passed to
   // buildPsychDSDataFiles as mainContent so the main data CSV keeps its exact
   // bytes (column order, quoting) instead of being re-serialised from mainRows.
-  // Undefined for JSON submissions.
+  // Undefined for JSON submissions, and for CSV that only parsed with lenient
+  // quoting: Psych-DS validators parse strictly, so copying those bytes into
+  // data/ would produce an invalid file. The main CSV is then re-serialised
+  // from mainRows; data/raw/ still holds the untouched original.
   mainContent?: string;
 }
 
@@ -60,9 +63,7 @@ export default async function produceMetadata(data: string): Promise<ProducedMet
 
     // For CSV, parse once up front too and hand generate() the same rows used
     // for mainRows below, instead of generate() re-parsing the text itself.
-    const csvRows: Array<Record<string, unknown>> | undefined = csvFlag
-      ? (await parseCSV(data)) as Array<Record<string, unknown>>
-      : undefined;
+    const csv = csvFlag ? await parseCSVForWrite(data) : undefined;
 
     // Generates the metadata. The vendored @jspsych/metadata (see
     // functions/metadata/) changed generate()'s signature to
@@ -80,7 +81,7 @@ export default async function produceMetadata(data: string): Promise<ProducedMet
     // A researcher-controlled equivalent belongs on the experiment document
     // instead, as separate follow-up work.
     const ext: 'json' | 'csv' = csvFlag ? 'csv' : 'json';
-    const rows = (csvFlag ? csvRows : jsonRows) as Array<Record<string, unknown>>;
+    const rows = (csv ? csv.rows : jsonRows) as Array<Record<string, unknown>>;
     await metadata.generate(rows, {}, ext);
 
     const incomingMetadata: Metadata = metadata.getMetadata() as Metadata;
@@ -104,6 +105,6 @@ export default async function produceMetadata(data: string): Promise<ProducedMet
       // Same rows array passed to generate() above — see the mainRows doc
       // comment for why sharing (rather than re-parsing) is intentional.
       mainRows: rows,
-      mainContent: csvFlag ? data : undefined,
+      mainContent: csv?.verbatimSafe ? data : undefined,
     };
   }
