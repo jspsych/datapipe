@@ -60,6 +60,7 @@ import { initializeApp, getApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
 import { getStorage } from "firebase-admin/storage";
 import { randomUUID } from "crypto";
+import { shiftClock } from "./helpers/shift-clock.js";
 
 process.env.FIRESTORE_EMULATOR_HOST = "localhost:8080";
 process.env.FIREBASE_STORAGE_EMULATOR_HOST = "localhost:9199";
@@ -123,7 +124,7 @@ describe("10. scheduled-pending-recovery carries provider fields through for a g
     // STALE_THRESHOLD_MS cutoff falls after this file's real (just-now)
     // timeCreated, without waiting 15 real minutes.
     const realNow = Date.now();
-    const nowSpy = jest.spyOn(Date, "now").mockReturnValue(realNow + STALE_THRESHOLD_MS + 5 * 60 * 1000);
+    const restoreClock = shiftClock(realNow + STALE_THRESHOLD_MS + 5 * 60 * 1000);
     try {
       // Scoped to THIS experiment's prefix. The sweep is global and deletes
       // every pending file it promotes, and the Date.now shift above makes
@@ -132,7 +133,7 @@ describe("10. scheduled-pending-recovery carries provider fields through for a g
       // written. See recoverPendingUploads' comment on the prefix seam.
       await recoverPendingUploads(`pending-data/${experimentID}/`);
     } finally {
-      nowSpy.mockRestore();
+      restoreClock();
     }
 
     const docId = `${experimentID}:${filename}`.replace(/[/\\]/g, "_");

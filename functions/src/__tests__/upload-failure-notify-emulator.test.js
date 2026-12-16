@@ -75,6 +75,7 @@
 import { initializeApp, getApp } from "firebase-admin/app";
 import { getFirestore, Timestamp } from "firebase-admin/firestore";
 import { randomUUID } from "crypto";
+import { shiftClock } from "./helpers/shift-clock.js";
 
 process.env.FIRESTORE_EMULATOR_HOST = "localhost:8080";
 process.env.FIREBASE_STORAGE_EMULATOR_HOST = "localhost:9199";
@@ -614,18 +615,15 @@ describe("rate limit", () => {
     // Still armed, so the rest of the burst is quiet too.
     expect(suppressed.notifiedAt).not.toBeNull();
 
-    // Advance past the floor. Timestamp.now() reads Date.now(), so this is the
-    // same seam pending-recovery-provider-regression.test.js:112 uses to move
-    // a cutoff without waiting for real time to pass.
+    // Advance past the floor. Timestamp.now() reads Date.now(), so moving
+    // the clock is enough; no need to wait for real time to pass.
     const realNow = Date.now();
-    const nowSpy = jest
-      .spyOn(Date, "now")
-      .mockReturnValue(realNow + RATE_LIMIT_MS + 60 * 60 * 1000);
+    const restoreClock = shiftClock(realNow + RATE_LIMIT_MS + 60 * 60 * 1000);
     try {
       expect(await drain(experimentID, owner, "flap-2")).toBe("cleared");
       expect(await failOnce(experimentID, owner, "flap-3")).toBe("mailed");
     } finally {
-      nowSpy.mockRestore();
+      restoreClock();
     }
 
     expect(await mailFor(experimentID)).toHaveLength(2);
